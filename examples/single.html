@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bridge example: single deck</title>
+<!--
+  Example overlay for the bridge's single-deck mode: one centered card with the on-air track.
+
+  Open:  http://<bridge>:8787/examples/single.html     -> served by the bridge: connects back to it
+         examples/single.html opened from disk         -> ws://127.0.0.1:8787
+         …/single.html?ws=ws://192.168.1.20:8787       -> any other bridge
+         examples/single.html?transparent              -> no page background (OBS browser source)
+-->
+<style>
+  :root {
+    --bg: #0b0c10;
+    --card: #16181f;
+    --line: #262a35;
+    --text: #f2f3f7;
+    --muted: #9298a8;
+    --accent: #ff9ffc;
+    --beat: #ffff66;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    display: grid; place-items: center;
+    background: var(--bg); color: var(--text);
+    font: 16px/1.35 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  html.transparent, html.transparent body { background: transparent; }
+
+  .card {
+    width: min(560px, calc(100vw - 32px));
+    padding: 24px 28px 20px;
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 18px;
+    box-shadow: 0 20px 60px rgb(0 0 0 / .45);
+  }
+  .top { display: flex; justify-content: space-between; align-items: center; gap: 12px;
+         font-size: 13px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+  .live { display: inline-flex; align-items: center; gap: 8px; }
+  .live .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
+  .card.playing .live .dot { background: var(--accent); box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 20%, transparent); }
+  .card.playing .live .state { color: var(--text); }
+  .meta { font-variant-numeric: tabular-nums; }
+
+  .title { margin: 14px 0 2px; font-size: 30px; font-weight: 700; line-height: 1.15;
+           overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .artist { color: var(--muted); font-size: 18px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .card.waiting .title { color: var(--muted); font-weight: 500; }
+
+  .bar { margin-top: 20px; height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
+  .bar > div { height: 100%; width: 0; background: var(--text); border-radius: 3px; }
+  .card.playing .bar > div { background: var(--accent); }
+  .times { display: flex; justify-content: space-between; margin-top: 6px;
+           font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+  .bottom { display: flex; justify-content: space-between; align-items: center; margin-top: 18px;
+            font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .beats { display: flex; gap: 8px; }
+  .beats span { width: 12px; height: 12px; border-radius: 50%; background: var(--line); transition: background .25s, transform .25s; }
+  .beats span.on { background: var(--beat); transform: scale(1.2); transition: none; }
+  .beats span.on.one { background: var(--accent); }
+  .conn::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%;
+                  background: #e0a030; vertical-align: 1px; }
+  .conn.ok::before { background: #3ecf8e; }
+</style>
+</head>
+<body>
+  <main class="card waiting" id="card">
+    <div class="top">
+      <span class="live"><span class="dot"></span><span class="state" id="state">Stopped</span><span id="deck"></span></span>
+      <span class="meta" id="meta"></span>
+    </div>
+    <div class="title" id="title">Waiting for a track…</div>
+    <div class="artist" id="artist">&nbsp;</div>
+    <div class="bar"><div id="progress"></div></div>
+    <div class="times"><span id="elapsed">0:00</span><span id="remaining"></span></div>
+    <div class="bottom">
+      <div class="beats" id="beats"><span class="one"></span><span></span><span></span><span></span></div>
+      <span id="tempo"></span>
+      <span class="conn" id="conn">connecting</span>
+    </div>
+  </main>
+
+<script>
+  const params = new URLSearchParams(location.search);
+  const WS_URL = params.get("ws") ||
+    (location.protocol.startsWith("http") ? `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}` : "ws://127.0.0.1:8787");
+  if (params.has("transparent")) document.documentElement.classList.add("transparent");
+
+  const $ = (id) => document.getElementById(id);
+  const fmt = (s) => { s = Math.max(0, Math.floor(s)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
+
+  // what is on air; elapsed is extrapolated from the moment it was received while playing
+  const now = { track: null, duration: 0, elapsed: null, at: 0, playing: false };
+
+  function elapsedNow() {
+    if (now.elapsed === null) return null;
+    const e = now.elapsed + (now.playing ? (performance.now() - now.at) / 1000 : 0);
+    return now.duration > 0 ? Math.min(e, now.duration) : e;
+  }
+
+  function setTime(elapsed, playing) {
+    if (typeof elapsed === "number") { now.elapsed = elapsed; now.at = performance.now(); }
+    else if (now.elapsed !== null) { now.elapsed = elapsedNow(); now.at = performance.now(); }   // bank time at a pause
+    if (typeof playing === "boolean") now.playing = playing;
+  }
+
+  function renderTrack() {
+    const t = now.track;
+    $("card").classList.toggle("waiting", !t);
+    $("title").textContent = t ? t.title || "ID" : "Waiting for a track…";
+    $("artist").textContent = t?.artist || " ";
+    $("deck").textContent = t?.deck ? ` · Deck ${t.deck}` : "";
+    $("meta").textContent = [t?.bpm && `${Number(t.bpm).toFixed(1)} BPM`, t?.key].filter(Boolean).join(" · ");
+  }
+
+  function frame() {
+    $("card").classList.toggle("playing", now.playing);
+    $("state").textContent = now.playing ? "On air" : "Stopped";
+    const e = elapsedNow();
+    $("elapsed").textContent = e === null ? "–:––" : fmt(e);
+    $("remaining").textContent = now.duration > 0 && e !== null ? `-${fmt(now.duration - e)}` : now.duration > 0 ? fmt(now.duration) : "";
+    $("progress").style.width = now.duration > 0 && e !== null ? `${(e / now.duration) * 100}%` : "0";
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+
+  let beatTimer;
+  function beat(n) {
+    const dots = $("beats").children;
+    for (let i = 0; i < dots.length; i++) dots[i].classList.toggle("on", i === n - 1);
+    clearTimeout(beatTimer);
+    beatTimer = setTimeout(() => { for (const d of dots) d.classList.remove("on"); }, 150);
+  }
+
+  const handlers = {
+    nowPlaying(m) {
+      now.track = m;
+      now.duration = m.duration || 0;
+      now.elapsed = null;
+      setTime(m.elapsed, m.playing ?? true);
+      renderTrack();
+    },
+    progress(m) {
+      if (typeof m.duration === "number" && m.duration > 0) now.duration = m.duration;
+      setTime(m.elapsed, m.playing);
+    },
+    tempo(m) { $("tempo").textContent = `Master ${Number(m.bpm).toFixed(2)} BPM`; },
+    beat(m) { beat(m.beatInBar); },
+  };
+
+  function connect(delay = 1000) {
+    const ws = new WebSocket(WS_URL);
+    ws.onopen = () => { delay = 1000; $("conn").textContent = "live"; $("conn").classList.add("ok"); };
+    ws.onmessage = (ev) => {
+      let m; try { m = JSON.parse(ev.data); } catch { return; }
+      handlers[m.type]?.(m);
+    };
+    ws.onclose = () => {
+      $("conn").textContent = "reconnecting"; $("conn").classList.remove("ok");
+      setTimeout(() => connect(Math.min(delay * 2, 10000)), delay);
+    };
+  }
+  connect();
+</script>
+</body>
+</html>

@@ -1,0 +1,20 @@
+{
+  "name": "syndicate-osc-bridge",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Syndicate OSC feedback -> WebSocket bridge for stream overlays (also relays anything POSTed to /event)",
+  "license": "MIT",
+  "type": "module",
+  "main": "bridge.mjs",
+  "scripts": {
+    "start": "node bridge.mjs",
+    "relay": "node bridge.mjs --no-syndicate",
+    "test": "node --test test/"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

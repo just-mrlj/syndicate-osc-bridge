@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bridge example: multi deck</title>
+<!--
+  Example overlay for the bridge's multi-deck mode: decks 1–4 of one Syndicate machine, in a 2 × 2 grid by default.
+
+  Open:  http://<bridge>:8787/examples/multi.html      -> served by the bridge: connects back to it (?mode=multi)
+         examples/multi.html opened from disk          -> ws://127.0.0.1:8787/?mode=multi
+         …/multi.html?ws=ws://192.168.1.20:8787        -> any other bridge
+         …/multi.html?host=192.168.1.50                -> that Syndicate machine (default: the first one heard)
+         …/multi.html?columns=4                        -> layout: 1 = one column of four, 4 = one row (default: --columns)
+         …/multi.html?transparent                      -> no page background (OBS browser source)
+-->
+<style>
+  :root {
+    --bg: #0b0c10;
+    --card: #16181f;
+    --line: #262a35;
+    --text: #f2f3f7;
+    --muted: #9298a8;
+    --faint: #5b6170;
+    --accent: #ff9ffc;
+    --beat: #ffff66;
+    --card-radius: 10px;
+    --columns: 2;          /* 1 = one column of four decks, 2 = 2 × 2, 4 = one row; ?columns= overrides it */
+    --card-width: 480px;   /* the page is --columns cards wide, but never wider than the window */
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    display: grid; place-items: center;
+    background: var(--bg); color: var(--text);
+    font: 15px/1.35 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  html.transparent, html.transparent body { background: transparent; }
+
+  .wrap { width: min(calc(var(--columns) * var(--card-width)), calc(100vw - 32px)); }
+  header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;
+           font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .beats { display: flex; gap: 7px; align-items: center; }
+  .beats span { width: 10px; height: 10px; border-radius: 50%; background: var(--line); transition: background .25s, transform .25s; }
+  .beats span.on { background: var(--beat); transform: scale(1.25); transition: none; }
+  .beats span.on.one { background: var(--accent); }
+  .beats b { margin-left: 8px; font-weight: 500; }
+  .conn::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%;
+                  background: #e0a030; vertical-align: 1px; }
+  .conn.ok::before { background: #3ecf8e; }
+
+  .grid { display: grid; grid-template-columns: repeat(var(--columns), minmax(0, 1fr)); gap: 14px; }
+  .deck {
+    position: relative; display: grid; grid-template-columns: 1fr 10px; gap: 16px;
+    min-width: 0; padding: 16px 16px 14px 18px;
+    background: var(--card); border: 1px solid var(--line); border-radius: var(--card-radius);
+    transition: border-color .2s, box-shadow .2s;
+    container-type: inline-size;   /* lets the header below react to the card's own width */
+  }
+  .deck.onair { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), 0 12px 40px color-mix(in srgb, var(--accent) 18%, transparent); }
+  .deck.empty .body { opacity: .45; }
+  .body { min-width: 0; }
+
+  .top { display: flex; justify-content: space-between; align-items: center; gap: 8px;
+         font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+  .top .left { display: inline-flex; align-items: center; gap: 8px; }
+  .num { color: var(--text); font-weight: 700; }
+  .badge { padding: 1px 7px; border-radius: 999px; border: 1px solid var(--line); font-size: 11px; }
+  .onair-tag { display: none; padding: 1px 7px; border-radius: 999px; background: var(--accent); color: #fff; font-size: 11px; font-weight: 700; }
+  .deck.onair .onair-tag { display: inline-block; }
+  .num, .badge, .onair-tag, .state { white-space: nowrap; }
+  @container (max-width: 340px) { .badge { display: none; } }   /* narrow cards (e.g. 4 columns): drop the type badge */
+  .state::before { content: "■ "; }
+  .deck.playing .state { color: var(--text); }
+  .deck.playing .state::before { content: "▶ "; color: var(--accent); }
+
+  .title { margin-top: 10px; font-size: 19px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .artist { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .meta { margin-top: 6px; font-size: 13px; color: var(--faint); font-variant-numeric: tabular-nums; }
+
+  .bar { margin-top: 12px; height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
+  .bar > div { height: 100%; width: 0; background: var(--muted); }
+  .deck.playing .bar > div { background: var(--text); }
+  .deck.onair.playing .bar > div { background: var(--accent); }
+  .times { display: flex; justify-content: space-between; margin-top: 5px;
+           font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+  /* channel fader */
+  .fader { position: relative; border-radius: 5px; background: var(--line); overflow: hidden; }
+  .fader > div { position: absolute; inset: auto 0 0 0; height: 0; background: var(--muted); transition: height .12s linear; }
+  .deck.onair .fader > div { background: var(--accent); }
+  .fader.unknown { background: repeating-linear-gradient(-45deg, var(--line) 0 4px, transparent 4px 8px); }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="beats" id="beats"><span class="one"></span><span></span><span></span><span></span><b id="tempo"></b></div>
+      <span id="host"></span>
+      <span class="conn" id="conn">connecting</span>
+    </header>
+    <div class="grid" id="grid"></div>
+  </div>
+
+  <template id="deck-tpl">
+    <section class="deck empty">
+      <div class="body">
+        <div class="top">
+          <span class="left"><span class="num"></span><span class="badge"></span><span class="onair-tag">On air</span></span>
+          <span class="state">Empty</span>
+        </div>
+        <div class="title">—</div>
+        <div class="artist">&nbsp;</div>
+        <div class="meta">&nbsp;</div>
+        <div class="bar"><div></div></div>
+        <div class="times"><span class="elapsed"></span><span class="remaining"></span></div>
+      </div>
+      <div class="fader unknown" title="Channel fader"><div></div></div>
+    </section>
+  </template>
+
+<script>
+  const params = new URLSearchParams(location.search);
+  const wsUrl = new URL(params.get("ws") ||
+    (location.protocol.startsWith("http") ? `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}` : "ws://127.0.0.1:8787"));
+  wsUrl.searchParams.set("mode", "multi");
+  let host = params.get("host");             // which Syndicate machine to show; null = the first one in a snapshot
+  if (params.has("transparent")) document.documentElement.classList.add("transparent");
+  const columns = Number(params.get("columns"));
+  if (Number.isInteger(columns) && columns >= 1 && columns <= 4) document.documentElement.style.setProperty("--columns", columns);
+
+  const $ = (id) => document.getElementById(id);
+  const fmt = (s) => { s = Math.max(0, Math.floor(s)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
+
+  // build decks 1–4 once; snapshots only fill them in
+  const cards = [1, 2, 3, 4].map((n) => {
+    const el = $("deck-tpl").content.firstElementChild.cloneNode(true);
+    el.querySelector(".num").textContent = `Deck ${n}`;
+    $("grid").append(el);
+    const q = (s) => el.querySelector(s);
+    return {
+      el, state: null, at: 0,
+      badge: q(".badge"), status: q(".state"), title: q(".title"), artist: q(".artist"), meta: q(".meta"),
+      bar: q(".bar > div"), elapsed: q(".elapsed"), remaining: q(".remaining"), fader: q(".fader"), level: q(".fader > div"),
+    };
+  });
+
+  function elapsedNow(c) {
+    const d = c.state;
+    if (!d || d.elapsed === null) return null;
+    const e = d.elapsed + (d.playing ? (performance.now() - c.at) / 1000 : 0);
+    return d.duration > 0 ? Math.min(e, d.duration) : e;
+  }
+
+  function show(decks) {
+    if (!host) host = decks.find((d) => d.nowPlaying)?.host ?? decks[0]?.host ?? null;
+    $("host").textContent = host ? `Syndicate ${host}` : "";
+    cards.forEach((c, i) => {
+      const d = decks.find((x) => x.host === host && x.deck === i + 1) || null;
+      c.state = d; c.at = performance.now();
+      const loaded = !!d?.loaded;
+      c.el.classList.toggle("empty", !loaded);
+      c.el.classList.toggle("playing", !!d?.playing);
+      c.el.classList.toggle("onair", !!d?.nowPlaying);
+      c.badge.textContent = d?.type || "empty";
+      c.status.textContent = !loaded ? "Empty" : d.playing ? "Playing" : "Stopped";
+      c.title.textContent = loaded ? d.title || "ID" : "—";
+      c.artist.textContent = loaded && d.artist ? d.artist : " ";
+      c.meta.textContent = loaded ? [d.bpm && `${Number(d.bpm).toFixed(1)} BPM`, d.key].filter(Boolean).join(" · ") || " " : " ";
+      const v = typeof d?.volume === "number" ? d.volume : null;
+      c.fader.classList.toggle("unknown", v === null);
+      c.level.style.height = v === null ? "0" : `${Math.round(v * 100)}%`;
+      c.fader.title = v === null ? "Channel fader: no Volume feedback" : `Channel fader: ${(v * 60 - 60).toFixed(1)} dB`;
+    });
+  }
+
+  function frame() {
+    for (const c of cards) {
+      const d = c.state, e = elapsedNow(c);
+      const dur = d?.loaded ? d.duration : 0;
+      c.elapsed.textContent = d?.loaded ? (e === null ? "–:––" : fmt(e)) : "";
+      c.remaining.textContent = dur > 0 ? (e === null ? fmt(dur) : `-${fmt(dur - e)}`) : "";
+      c.bar.style.width = dur > 0 && e !== null ? `${(e / dur) * 100}%` : "0";
+    }
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+
+  let beatTimer;
+  function beat(n) {
+    const dots = $("beats").querySelectorAll("span");
+    dots.forEach((d, i) => d.classList.toggle("on", i === n - 1));
+    clearTimeout(beatTimer);
+    beatTimer = setTimeout(() => dots.forEach((d) => d.classList.remove("on")), 150);
+  }
+
+  const handlers = {
+    decks(m) { if (Array.isArray(m.decks)) show(m.decks); },
+    tempo(m) { $("tempo").textContent = `${Number(m.bpm).toFixed(2)} BPM`; },
+    beat(m) { beat(m.beatInBar); },
+  };
+
+  function connect(delay = 1000) {
+    const ws = new WebSocket(wsUrl);
+    ws.onopen = () => { delay = 1000; $("conn").textContent = "live"; $("conn").classList.add("ok"); };
+    ws.onmessage = (ev) => {
+      let m; try { m = JSON.parse(ev.data); } catch { return; }
+      handlers[m.type]?.(m);
+    };
+    ws.onclose = () => {
+      $("conn").textContent = "reconnecting"; $("conn").classList.remove("ok");
+      setTimeout(() => connect(Math.min(delay * 2, 10000)), delay);
+    };
+  }
+  connect();
+</script>
+</body>
+</html>
